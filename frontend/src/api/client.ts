@@ -1,5 +1,5 @@
 import axios from "axios";
-
+import { getAuth } from "firebase/auth";
 const rawEnvBase = import.meta.env.VITE_API_BASE_URL;
 
 // 🔍 startup debug
@@ -23,7 +23,22 @@ const apiClient = axios.create({
   },
   withCredentials: true,
 });
+// ✅ Attach Firebase ID token to every request
+apiClient.interceptors.request.use(
+  async (config) => {
+    const auth = getAuth();
+    const user = auth.currentUser;
 
+    if (user) {
+      const token = await user.getIdToken(true);
+      config.headers = config.headers ?? new axios.AxiosHeaders();
+      config.headers.set("Authorization", `Bearer ${token}`);
+    }
+
+    return config;
+  },
+  (error) => Promise.reject(error)
+);
 apiClient.interceptors.response.use(
   (res) => res,
   (err) => {
@@ -39,6 +54,28 @@ export async function fetchWorkspace(user_id: string) {
   return res.data;
 }
 
+
+export interface SanctionsEntity {
+  name: string | null
+  aliases: string[]
+  entityType: string | null
+  sanctionsList?: any
+  sanctionsType?: any
+  sanctionsProgram?: any
+  countries: string[]
+}
+
+export async function searchSanctions(params: {
+  q?: string
+  entity_type?: string
+  country?: string
+}): Promise<SanctionsEntity[]> {
+  const res = await apiClient.get("/api/sanctions/search", {
+    params,
+  })
+
+  return res.data
+}
 export async function toggleRegulation(user_id: string, reg_id: string) {
   try {
     const res = await apiClient.post(`/api/workspace/${user_id}/toggle/${reg_id}`);
@@ -243,42 +280,6 @@ export const deleteFileHubItem = async (fileId: string) => {
   return response.data;
 };
 
-export async function loginWithFirebaseToken(user: any) {
-
-  const idToken = await user.getIdToken();
-  const { data } = await apiClient.post(
-    "/session/login",
-    {
-      idToken,
-      uid: user.uid,
-      email: user.email,
-    },
-    {
-      withCredentials: true,  
-      headers: { "Content-Type": "application/json" }, 
-    }
-  );
-  console.log("LOGIN DEBUG — FRONTEND SENDING:");
-  console.log("→ idToken (first 50 chars):", idToken.substring(0, 50) + "...");
-  console.log("→ uid:", user.uid);
-  console.log("→ email:", user.email);
-  console.log("→ BASE_URL:", BASE_URL);
-  return data;
-}
-export async function getCurrentSession() {
-  const res = await fetch(`${BASE_URL}/session/me`, {
-    method: "GET",
-    credentials: "include",
-  });
-
-  if (!res.ok) throw new Error("Not authenticated");
-  return res.json();
-}
-export async function logoutSession() {
-  const { data } = await apiClient.post('/session/logout')
-  return data
-}
-
 export async function analyzeCompany(companyName: string) {
   try {
     const formData = new FormData()
@@ -417,6 +418,16 @@ export const runCompliance = async (
   return data;
 };
 
+export interface DemoRequestPayload {
+  company_name: string
+  full_name: string
+  email: string
+  phone: string
+}
+export const submitDemoRequest = async (payload: DemoRequestPayload) => {
+  const { data } = await apiClient.post("/api/demo-request", payload)
+  return data
+}
 export const runRagCompliance = async (
   file: File,
   regulations: string,

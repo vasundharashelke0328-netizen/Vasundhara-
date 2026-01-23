@@ -1,5 +1,5 @@
-# Updated main_api.py with security improvements
 
+from src.api.email_service import send_demo_email
 from fastapi import (
     FastAPI,
     UploadFile,
@@ -13,6 +13,13 @@ from fastapi import (
     APIRouter,
     Query,
 )
+from src.api.sanctions import (
+    load_sanctions,
+    get_sanctions,
+    sanctions_health,
+    start_background_refresh,
+)
+
 from cfr_data.normalize import extract_cfr_references, is_definition_section
 from src.api.models import WorkspaceRegulation
 from src.core.regulations.gov_reg.local_search import (
@@ -51,6 +58,7 @@ import hashlib
 import logging
 import traceback
 import subprocess
+from src.api.models import DemoRequest
 
 import fitz 
 import io
@@ -118,7 +126,9 @@ from google.auth.exceptions import RefreshError
 import firebase_admin
 from firebase_admin import auth as firebase_auth, credentials
 from fastapi import HTTPException
+from src.api.obligations_ingest import router as obligations_router
 
+from src.api.sanctions import search_sanctions
 from google.auth.exceptions import RefreshError
 from src.core.extract_keywords import read_policy_text, extract_keywords
 from fastapi import FastAPI, Depends
@@ -158,11 +168,22 @@ from src.api.validators import (
 )
 from src.api.models import Regulation
 from fastapi.responses import StreamingResponse
+from src.api.tariff_routes import router as tariff_router
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     print("[Startup] Building Federal Register cache...")
     refresh_package_cache()
+
+    print("[Startup] Loading sanctions from S3...")
+    try:
+        load_sanctions()
+        start_background_refresh(interval_hours=24)
+    except Exception as e:
+        # IMPORTANT: Do not crash startup
+        print(f"[WARN] Sanctions failed to load at startup: {e}")
+
     print("[Startup] Launching 24h refresher...")
     threading.Thread(target=cache_refresher, daemon=True).start()
 
@@ -176,12 +197,23 @@ async def lifespan(app: FastAPI):
 
     print("[Shutdown] Application shutting down...")
 
+
 app = FastAPI(lifespan=lifespan)
 limiter = Limiter(key_func=get_remote_address, default_limits=["200/minute"])
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-from src.api.obligations_ingest import router as obligations_router
+app.include_router(tariff_router)
+@app.get("/api/sanctions/search")
+def sanctions_search(
+    q: str | None = None,
+    entity_type: str | None = None,
+    country: str | None = None,
+):
+    return search_sanctions(q, entity_type, country)
 
+@app.get("/api/internal/sanctions/health")
+def sanctions_health_check():
+    return sanctions_health()
 # Check if Render secret file exists, else fallback to local
 if os.path.exists("/etc/secrets/.env"):
     load_dotenv("/etc/secrets/.env", override=True)
@@ -261,8 +293,6 @@ async def validation_exception_handler(request: Request, exc: ValueError):
             "detail": str(exc)
         }
     )
-
-
 
 @app.options("/{rest_of_path:path}")
 async def cors_preflight_handler(rest_of_path: str):
@@ -399,6 +429,47 @@ def import_regulations(
         "count": len(created_ids)
     }
 
+from pydantic import BaseModel
+from typing import Optional
+
+from pydantic import BaseModel, EmailStr
+
+class DemoRequestCreate(BaseModel):
+    company_name: str
+    full_name: str
+    email: EmailStr
+    phone: str
+
+@app.post("/api/demo-request")
+def create_demo_request(
+    payload: DemoRequestCreate,
+    db: Session = Depends(get_db),
+):
+    print("🔥 Demo request received:", payload.dict())
+
+    demo = DemoRequest(
+        company_name=payload.company_name,
+        full_name=payload.full_name,
+        email=payload.email,
+        phone=payload.phone,
+    )
+
+    # 1️⃣ Save to DB first (source of truth)
+    db.add(demo)
+    db.commit()
+    db.refresh(demo)
+    print("📨 About to call send_demo_email()")
+
+    try:
+        send_demo_email(demo)
+        print("✅ send_demo_email() returned normally")
+    except Exception as e:
+        print("❌ Failed to send demo email:", e)
+    return {
+        "status": "success",
+        "id": demo.id,
+    }
+    
 @app.get("/api/state/search")
 async def api_state_search(state: str, query: str):
     try:
@@ -1679,7 +1750,6 @@ async def run_compliance_payload(
             print("📌 Obligation count:", len(obligations))
             if obligations:
                 print("📌 Sample obligation:", obligations[0])
-
             requirement_text = full_text
             print("🧠 Requirement text length:", len(requirement_text))
 
@@ -1720,6 +1790,13 @@ async def run_compliance_payload(
             regulations=regulation_objs
         )
         results = checker.run_check()
+
+        # 🔽 ADD THIS BLOCK
+        file_department = entry.get("department", "Other")
+        for r in results:
+            if not r.get("department"):
+                r["department"] = file_department
+
         summary = checker.dashboard_summary(results)
 
         print("✅ DEBUG: RESULT COUNT:", len(results))
@@ -1753,12 +1830,13 @@ async def run_compliance_payload(
 
     if not audit_save["ok"]:
         raise HTTPException(status_code=500, detail=audit_save["error"])
-
+    print(file_id)
     return {
         "status": "success" if error_msg is None else "error",
         "audit_id": audit_save["audit_id"] if error_msg is None else None,
         "file": entry["original_name"],
         "results": results,
+        "file_id": file_id,                     # ✅ ADD THIS
         "summary": summary,
         "compliance_score": summary.get("compliance_score"),
         "total_requirements": summary.get("regulations_checked"),
@@ -2132,6 +2210,7 @@ async def run_audit_on_file(
     checker = ComplianceChecker(pdf_path=file_path, regulations=regulations)
 
     results = checker.run_check()
+    
     return {
         "status": "success",
         "file": entry["original_name"],

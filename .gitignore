@@ -15,8 +15,7 @@ token.json
 client_secret.json
 files_metadata.json
 compliance-473813-77510ba23840.json
-
-# 🔐 Environment & credentials
+sanction_list_shortened.json
 .env
 token.json
 client_secret.json
@@ -30,7 +29,6 @@ compliance-*.json
 complianceai.db
 dow_regulatory_intelligence_*.json
 
-# 🧠 Internal API data
 *.db
 *.sqlite
 *.json
@@ -45,7 +43,6 @@ files_metadata.json
 compliance*.json
 *.backup
 
-# 🧰 Local system / log artifacts
 __pycache__/
 *.pyc
 *.log
@@ -53,17 +50,11 @@ __pycache__/
 __pycache__/
 *.pyc
 
-
-# ⚙️ Local tools
 uvicorn
 .git/
 .vscode/
 .idea/
 
-
-# ===============================
-# 🧠 Local data / cache directories
-# ===============================
 src/core/chroma_data/
 downloads/
 temp/
@@ -71,33 +62,20 @@ __pycache__/
 *.tmp
 *.log
 
-# ===============================
-# 🧰 Backup / copies / generated files
-# ===============================
 src/core/backend - Copy.py
 * - Copy.py
 *.bak
 *.old
 
-# ===============================
-# ⚙️ Environment & virtual envs
-# ===============================
 .venv/
 venv/
-lib/
 .idea/
 .vscode/
 
-# ===============================
-# 🗃️ OS junk
-# ===============================
 .DS_Store
 Thumbs.db
 desktop.ini
 
-# ===============================
-# 📄 Example / sample data (optional)
-# ===============================
 sample_regulations.json
 admin-key.json
 src/core/files_metadata.json
@@ -108,9 +86,5 @@ node_modules
 *.db
 filehub_uploads/
 .env
-
-
-# CFR Data (too large for git)
-cfr_data/
-ecfr_titles/
-ecfr_titles_json/
+cfr_data/**/*.xml
+cfr_data/ecfr_titles_2025-12-01/
